@@ -32,18 +32,17 @@ actor CompilerControl: CompilerClient {
         case running(CompilerInstance)
         /// Child is broken.  Fail new jobs with the error.  Reinit permitted.
         case broken(any Error)
-        /// System is shutting down, ongoing jobs will complete but no new. XXX can be ->init too
-        /// Shutdown will be done when state changes.
-        case quiescing(CompilerInstance)
+        /// Child is stopping in order to be restarted or shut down.
+        case quiescing(CompilerInstance, any Error)
         /// Compiler is shut down.  Fail new jobs.
-        case shutdown
+        case shutdown(Date)
 
-        var instance: CompilerInstance? {
-            switch self {
-            case .checking(let i), .running(let i), .quiescing(let i): return i
-            case .initializing, .broken, .shutdown: return nil
-            }
-        }
+//        var instance: CompilerInstance? {
+//            switch self {
+//            case .checking(let i), .running(let i), .quiescing(let i, _): return i
+//            case .initializing, .broken, .shutdown: return nil
+//            }
+//        }
     }
 
     /// Compiler process state.  Internal for test access.
@@ -63,8 +62,12 @@ actor CompilerControl: CompilerClient {
 
     nonisolated static let logger = Logger(label: "dart-sass")
 
-    func debug(_ msg: @autoclosure () -> String) {
+    static func debug(_ msg: @autoclosure () -> String) {
         CompilerControl.logger.debug(.init(stringLiteral: msg()))
+    }
+
+    func debug(_ msg: @autoclosure () -> String) {
+        CompilerControl.debug(msg())
     }
 
     /// Suspend the current task until the compiler state changes
@@ -133,7 +136,7 @@ actor CompilerControl: CompilerClient {
 //            }
         }
 
-        setState(.shutdown)
+        setState(.shutdown(Date()))
         debug("Compiler is shutdown")
     }
 
@@ -149,17 +152,28 @@ actor CompilerControl: CompilerClient {
     // MARK: Request APIs
 
     func startSequence(for request: any Request, message: ProtobufBytes) async throws {
-        switch state {
-        case .broken(let error):
-            // throw nonretryable(error)
-        case .shutdown:
-            // throw nonretryable(new error you donkey - or add error to 'shutdown' with eg. timestamp?)
-        case .initializing, .quiescing:
-            // WAIT + RETRY
-            // XXX not for Version - quiescing should have an error?
-        case .checking(let instance), .running(let instance):
-            // XXX need to make sure compile-reqs don't sneak in during checking
-            // try await instance.startSequence()
+        while true {
+            switch state {
+            case .broken(let error):
+                throw LifecycleError("Can't start request, compiler failed to start: \(error)")
+            case .shutdown(let date):
+                throw LifecycleError("Can't start request, no recovery: subsystem was shut down at \(date)")
+            case .quiescing(_, let error):
+                if request.isChecking {
+                    request.debug("Checking-phase request caught by quiesce")
+                    throw error
+                }
+            case .initializing:
+                precondition(!request.isChecking, "Checking-phase request escaped to .initializing: \(request.debugPrefix)")
+            case .checking(let instance):
+                if request.isChecking {
+                    fallthrough
+                }
+            case .running(let instance):
+                // try await instance.startSequence()
+                return
+            }
+            // WAIT-FOR-STATECHANGE
         }
     }
 
@@ -174,7 +188,7 @@ actor CompilerControl: CompilerClient {
 
     func stopSequence(for request: any Request) async {
         switch state {
-        case .checking(let instance), .running(let instance), .quiescing(let instance):
+        case .checking(let instance), .running(let instance), .quiescing(let instance, _):
             // await instance.stopSequence()
         case .broken, .shutdown, .initializing:
             // panic - how did we get out of a running state without stopping the sequence
@@ -183,7 +197,7 @@ actor CompilerControl: CompilerClient {
 
     func reportProtocolError(_ error: ProtocolError) async {
         switch state {
-        case .checking(let instance), .running(let instance), .quiescing(let instance):
+        case .checking(let instance), .running(let instance), .quiescing(let instance, _):
             // await instance.forceStop(error)
         case .broken, .shutdown, .initializing:
             // panic - have a started sequence

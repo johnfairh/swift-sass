@@ -17,9 +17,16 @@ typealias RequestMessage = ProtobufBytes
 protocol Request {
     var compilationID: UInt32 { get }
     var debugPrefix: String { get }
+    var isChecking: Bool { get }
 
     func send(_ message: RequestMessage)
     func abandon(_ error: ProtocolError)
+}
+
+extension Request {
+    func debug(_ msg: @autoclosure () -> String) {
+        CompilerControl.debug("\(debugPrefix): \(msg())")
+    }
 }
 
 // MARK: Request ID allocation
@@ -43,16 +50,21 @@ enum RequestID {
 fileprivate struct RequestMessageQueue: Request {
     let compilationID: UInt32
     let debugPrefix: String
+    let isChecking: Bool
 
-    typealias RequestMessageQueue = AsyncThrowingStream<RequestMessage, any Error>
+    typealias RequestMessageStream = AsyncThrowingStream<RequestMessage, any Error>
 
-    let queue: RequestMessageQueue
-    let continuation: RequestMessageQueue.Continuation
+    let queue: RequestMessageStream
+    let continuation: RequestMessageStream.Continuation
 
-    init(compilationID: UInt32, debugPrefix: String) {
+    init(compilationID: UInt32, debugPrefix: String, isChecking: Bool) {
         self.compilationID = compilationID
         self.debugPrefix = debugPrefix
-        (queue, continuation) = RequestMessageQueue.makeStream()
+        (queue, continuation) = RequestMessageStream.makeStream()
+    }
+
+    static func forVersion(requestID: UInt32) -> RequestMessageQueue {
+        .init(compilationID: 0, debugPrefix: "VerID=\(requestID)", isChecking: true)
     }
 
     func send(_ message: RequestMessage) {
@@ -86,7 +98,7 @@ fileprivate struct RequestMessageQueue: Request {
 enum CompilerRequests {
     static func getVersions(compiler: CompilerControl) async throws -> Versions {
         let requestID = RequestID.next
-        let messageQueue = RequestMessageQueue(compilationID: 0, debugPrefix: "VerID=\(requestID)")
+        let messageQueue = RequestMessageQueue.forVersion(requestID: requestID)
 
         let versionRequest = Sass_EmbeddedProtocol_InboundMessage.VersionRequest.with {
             $0.id = requestID
@@ -114,5 +126,5 @@ protocol CompilerClient: Actor {
 }
 
 private func debug(_ msg: @autoclosure () -> String) {
-    CompilerControl.logger.debug(.init(stringLiteral: msg()))
+    CompilerControl.debug(msg())
 }
