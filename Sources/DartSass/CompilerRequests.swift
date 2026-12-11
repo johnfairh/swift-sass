@@ -18,18 +18,18 @@ import Atomics
 // CompilationRequest -- class modelling a compilation request
 // VersionRequest -- class modelling a version request
 
-// MARK: Request ID allocation
-
-enum RequestID {
-    private nonisolated(unsafe) static var _next = ManagedAtomic<UInt32>(4000)
-    fileprivate static var next: UInt32 {
-        _next.loadThenWrappingIncrement(ordering: .relaxed)
-    }
-    // For tests
-    static var peekNext: UInt32 {
-        _next.load(ordering: .relaxed)
-    }
-}
+//// MARK: Request ID allocation
+//
+//enum RequestID {
+//    private nonisolated(unsafe) static var _next = ManagedAtomic<UInt32>(4000)
+//    static var next: UInt32 {
+//        _next.loadThenWrappingIncrement(ordering: .relaxed)
+//    }
+//    // For tests
+//    static var peekNext: UInt32 {
+//        _next.load(ordering: .relaxed)
+//    }
+//}
 
 // MARK: CompilerRequest
 

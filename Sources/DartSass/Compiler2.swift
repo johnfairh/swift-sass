@@ -20,7 +20,7 @@ import NIOPosix
 /// info services.
 ///
 /// Deals with work submission and retry over compiler resets and startups.
-actor CompilerControl {
+actor CompilerControl: CompilerClient {
     private let eventLoop: any EventLoop
 
     enum State {
@@ -135,6 +135,48 @@ actor CompilerControl {
 
         setState(.shutdown)
         debug("Compiler is shutdown")
+    }
+
+    func sendVersionRequest() async throws -> Versions {
+        let req = VersionRequest2(compiler: self)
+        return try await req.run()
+
+        // timer goes as a concurrent task in a group that I suppose resets the compiler if it fires
+    }
+
+    // MARK: Request APIs
+
+    func startSequence(for request: any Request, message: ProtobufBytes) async throws {
+        switch state {
+        case .broken(let error):
+            // throw nonretryable(error)
+        case .shutdown:
+            // throw nonretryable(new error you donkey - or add error to 'shutdown' with eg. timestamp?)
+        case .initializing, .quiescing:
+            // WAIT + RETRY
+            // XXX not for Version - quiescing should have an error?
+        case .checking(let instance), .running(let instance):
+            // XXX need to make sure compile-reqs don't sneak in during checking
+            // try await instance.startSequence()
+        }
+    }
+
+    func send(for request: any Request, message: ProtobufBytes) async {
+        switch state {
+        case .checking(let instance), .running(let instance):
+            // await instance.send()
+        case .broken, .shutdown, .initializing, .quiescing:
+            // log and drop it
+        }
+    }
+
+    func stopSequence(for request: any Request) async {
+        switch state {
+        case .checking(let instance), .running(let instance), .quiescing(let instance):
+            // await instance.stopSequence()
+        case .broken, .shutdown, .initializing:
+            // panic - how did we get out of a running state without stopping the sequence
+        }
     }
 }
 
