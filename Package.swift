@@ -1,4 +1,4 @@
-// swift-tools-version:6.0
+// swift-tools-version:6.4
 
 import PackageDescription
 
@@ -14,7 +14,7 @@ let excluded = architectures.filter { $0 != arch }
 let package = Package(
     name: "swift-sass",
     platforms: [
-      .macOS("14.0"),
+      .macOS("15.0"),
     ],
     products: [
       .library(
@@ -43,11 +43,18 @@ let package = Package(
       .package(
         url: "https://github.com/johnfairh/SourceMapper.git",
         from: "2.0.0"),
+      .package(
+        url: "https://github.com/swiftlang/swift-subprocess.git",
+        from: "1.0.2"),
     ],
     targets: [
       .target(
         name: "Sass",
-        dependencies: ["SourceMapper"]),
+        dependencies: ["SourceMapper"],
+        swiftSettings: [
+          .enableUpcomingFeature("ApproachableConcurrency"),
+        ],
+      ),
       .target(
         name: "DartSass",
         dependencies: [
@@ -63,9 +70,11 @@ let package = Package(
           .product(name: "Atomics", package: "swift-atomics"),
           .product(name: "Logging", package: "swift-log"),
           .product(name: "Semver", package: "Semver.swift"),
+          .product(name: "Subprocess", package: "swift-subprocess")
         ],
         swiftSettings: [
-          .enableExperimentalFeature("AccessLevelOnImport")
+          .enableExperimentalFeature("AccessLevelOnImport"),
+          .enableUpcomingFeature("ApproachableConcurrency"),
         ]
       ),
       .target(
@@ -78,12 +87,18 @@ let package = Package(
         resources: [.copy(arch)]),
       .testTarget(
         name: "DartSassTests",
-        dependencies: ["DartSass"]),
+        dependencies: ["DartSass"],
+        swiftSettings: [
+          .enableUpcomingFeature("ApproachableConcurrency"),
+        ]),
       .testTarget(
         name: "SassTests",
         dependencies: ["Sass"]),
       .executableTarget(
         name: "SassCli",
-        dependencies: ["DartSass"]),
+        dependencies: ["DartSass"],
+        swiftSettings: [
+          .enableUpcomingFeature("ApproachableConcurrency"),
+        ])
     ]
 )

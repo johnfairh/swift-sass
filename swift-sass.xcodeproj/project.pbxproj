@@ -46,6 +46,10 @@
 		0289BB3D256BD3BE0004544A /* Value.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0289BB3C256BD3BE0004544A /* Value.swift */; };
 		0289BB40256BDE460004544A /* String.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0289BB3F256BDE460004544A /* String.swift */; };
 		0289BB4A256BEE760004544A /* TestString.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0289BB49256BEE760004544A /* TestString.swift */; };
+		028DC19130C2C38B001A4977 /* Subprocess in Frameworks */ = {isa = PBXBuildFile; productRef = 028DC19030C2C38B001A4977 /* Subprocess */; };
+		028DC19330C2C39E001A4977 /* Compiler2.swift in Sources */ = {isa = PBXBuildFile; fileRef = 028DC19230C2C39C001A4977 /* Compiler2.swift */; };
+		028DC19530C2C631001A4977 /* TestV4.swift in Sources */ = {isa = PBXBuildFile; fileRef = 028DC19430C2C62C001A4977 /* TestV4.swift */; };
+		028DC19930C31DCC001A4977 /* CompilerInstance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 028DC19830C31DC7001A4977 /* CompilerInstance.swift */; };
 		02903F3325A73C1C0049106E /* DartSassEmbeddedMacOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02903F3225A73C1C0049106E /* DartSassEmbeddedMacOS.swift */; };
 		02903F3C25A73DE90049106E /* DartSassEmbeddedMacOS.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 02903F2425A73AA20049106E /* DartSassEmbeddedMacOS.framework */; };
 		02903F3D25A73DE90049106E /* DartSassEmbeddedMacOS.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 02903F2425A73AA20049106E /* DartSassEmbeddedMacOS.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -166,6 +170,9 @@
 		0289BB3C256BD3BE0004544A /* Value.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Value.swift; sourceTree = "<group>"; };
 		0289BB3F256BDE460004544A /* String.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = String.swift; sourceTree = "<group>"; };
 		0289BB49256BEE760004544A /* TestString.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = TestString.swift; sourceTree = "<group>"; };
+		028DC19230C2C39C001A4977 /* Compiler2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Compiler2.swift; sourceTree = "<group>"; };
+		028DC19430C2C62C001A4977 /* TestV4.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestV4.swift; sourceTree = "<group>"; };
+		028DC19830C31DC7001A4977 /* CompilerInstance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompilerInstance.swift; sourceTree = "<group>"; };
 		02903F2425A73AA20049106E /* DartSassEmbeddedMacOS.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = DartSassEmbeddedMacOS.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		02903F3225A73C1C0049106E /* DartSassEmbeddedMacOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DartSassEmbeddedMacOS.swift; sourceTree = "<group>"; };
 		02903F3725A73D5A0049106E /* x64 */ = {isa = PBXFileReference; lastKnownFileType = folder; path = x64; sourceTree = "<group>"; };
@@ -222,6 +229,7 @@
 			buildActionMask = 0;
 			files = (
 				02440A2A257957B5008F0862 /* NIOFoundationCompat in Frameworks */,
+				028DC19130C2C38B001A4977 /* Subprocess in Frameworks */,
 				0240C97926DCFE4500F9C32C /* NIOPosix in Frameworks */,
 				02903F3C25A73DE90049106E /* DartSassEmbeddedMacOS.framework in Frameworks */,
 				0240C97B26DCFE4900F9C32C /* NIOCore in Frameworks */,
@@ -348,6 +356,7 @@
 			isa = PBXGroup;
 			children = (
 				0291E7C7256000A400F6BE14 /* TestInterface.swift */,
+				028DC19430C2C62C001A4977 /* TestV4.swift */,
 				0291E7C92562E82F00F6BE14 /* TestCompilerErrors.swift */,
 				029B4F8D257E569D00A768D2 /* TestResetShutdown.swift */,
 				029B4F90257E578600A768D2 /* TestProtocolErrors.swift */,
@@ -390,6 +399,8 @@
 				OBJ_10 /* Compiler.swift */,
 				02A1D66A2BC8379A00B07523 /* Deprecation.swift */,
 				02A3BC0025800D0600BBF99E /* CompilerWork.swift */,
+				028DC19230C2C39C001A4977 /* Compiler2.swift */,
+				028DC19830C31DC7001A4977 /* CompilerInstance.swift */,
 				02A1A96E25B5AAEA0045E28F /* CompilerRequests.swift */,
 				02A1A97925B70A8B0045E28F /* Versions.swift */,
 				025C624E255D2C9300AEA420 /* BinaryProtocol.swift */,
@@ -496,6 +507,7 @@
 				0240C97826DCFE4500F9C32C /* NIOPosix */,
 				0240C97A26DCFE4900F9C32C /* NIOCore */,
 				02EB2AF2289BD07800DA44BE /* Atomics */,
+				028DC19030C2C38B001A4977 /* Subprocess */,
 			);
 			productName = DartSass;
 			productReference = "swift-sass::DartSass::Product" /* DartSass.framework */;
@@ -557,6 +569,7 @@
 				02A1A98F25B774420045E28F /* XCRemoteSwiftPackageReference "Semver.swift" */,
 				021281DD265A8352000C7256 /* XCRemoteSwiftPackageReference "SourceMapper" */,
 				02EB2AF1289BD07800DA44BE /* XCRemoteSwiftPackageReference "swift-atomics" */,
+				028DC18F30C2C377001A4977 /* XCRemoteSwiftPackageReference "swift-subprocess" */,
 			);
 			productRefGroup = OBJ_105 /* Products */;
 			projectDirPath = "";
@@ -636,6 +649,7 @@
 			buildActionMask = 0;
 			files = (
 				02CEF373271455B6007DBDB7 /* ProtobufValueConversion.swift in Sources */,
+				028DC19930C31DCC001A4977 /* CompilerInstance.swift in Sources */,
 				OBJ_118 /* Exec.swift in Sources */,
 				025C6252255D54C000AEA420 /* Errors.swift in Sources */,
 				02512B5E25A8755B00CB8833 /* DartSassEmbedded.swift in Sources */,
@@ -648,6 +662,7 @@
 				OBJ_119 /* Compiler.swift in Sources */,
 				OBJ_120 /* embedded_sass.pb.swift in Sources */,
 				02A1A97A25B70A8B0045E28F /* Versions.swift in Sources */,
+				028DC19330C2C39E001A4977 /* Compiler2.swift in Sources */,
 				02819BDE2A03CB2E00A46005 /* Concurrency+Extras.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -663,6 +678,7 @@
 				02A1A9A125B99C650045E28F /* TestVersions.swift in Sources */,
 				0291E7C8256000A400F6BE14 /* TestInterface.swift in Sources */,
 				0285E85625756B1500956F18 /* TestColor.swift in Sources */,
+				028DC19530C2C631001A4977 /* TestV4.swift in Sources */,
 				0285E828256C4C2900956F18 /* TestFunctions.swift in Sources */,
 				0289BB4A256BEE760004544A /* TestString.swift in Sources */,
 				0285E84C2571153900956F18 /* TestNumber.swift in Sources */,
@@ -1353,6 +1369,14 @@
 				minimumVersion = 2.81.0;
 			};
 		};
+		028DC18F30C2C377001A4977 /* XCRemoteSwiftPackageReference "swift-subprocess" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/swiftlang/swift-subprocess.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.2;
+			};
+		};
 		02A1A98F25B774420045E28F /* XCRemoteSwiftPackageReference "Semver.swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/johnfairh/Semver.swift.git";
@@ -1407,6 +1431,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 02440A252576C7DA008F0862 /* XCRemoteSwiftPackageReference "swift-nio" */;
 			productName = NIOFoundationCompat;
+		};
+		028DC19030C2C38B001A4977 /* Subprocess */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 028DC18F30C2C377001A4977 /* XCRemoteSwiftPackageReference "swift-subprocess" */;
+			productName = Subprocess;
 		};
 		02A1A99025B774420045E28F /* Semver */ = {
 			isa = XCSwiftPackageProductDependency;

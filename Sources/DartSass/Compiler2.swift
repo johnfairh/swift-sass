@@ -1,0 +1,185 @@
+//
+//  Compiler2.swift
+//  swift-sass
+//
+//  Licensed under MIT (https://github.com/johnfairh/swift-sass/blob/main/LICENSE
+//
+
+import Subprocess
+import System
+import Foundation
+import Logging
+import struct NIOCore.NIOAsyncChannel
+import protocol NIOCore.EventLoop
+import protocol NIOCore.EventLoopGroup
+import NIOPosix
+
+/// A reliable Sass compiler
+///
+/// Creates instances of the Sass compiler, checks they are working, provides user
+/// info services.
+///
+/// Deals with work submission and retry over compiler resets and startups.
+actor CompilerControl {
+    private let eventLoop: any EventLoop
+
+    enum State {
+        /// No instance, new jobs wait for state change.
+        case initializing
+        /// Instance up, checking it's working before accepting compilations.
+        case checking(CompilerInstance)
+        /// Instance is running and accepting compilation jobs.
+        case running(CompilerInstance)
+        /// Child is broken.  Fail new jobs with the error.  Reinit permitted.
+        case broken(any Error)
+        /// System is shutting down, ongoing jobs will complete but no new. XXX can be ->init too
+        /// Shutdown will be done when state changes.
+        case quiescing(CompilerInstance)
+        /// Compiler is shut down.  Fail new jobs.
+        case shutdown
+
+        var instance: CompilerInstance? {
+            switch self {
+            case .checking(let i), .running(let i), .quiescing(let i): return i
+            case .initializing, .broken, .shutdown: return nil
+            }
+        }
+    }
+
+    /// Compiler process state.  Internal for test access.
+    private(set) var state: State
+
+    /// Jobs waiting on compiler state change.
+    private let stateWaitingQueue = ContinuationQueue()
+
+    /// Change the compiler state and resume anyone waiting.
+    private func setState(_ state: State, fn: String = #function) {
+        debug("\(fn): \(self.state) -> \(state)")
+        self.state = state
+        Task.detached { await self.stateWaitingQueue.kick() } // XXX ???
+    }
+
+    // MARK: Logger
+
+    nonisolated static let logger = Logger(label: "dart-sass")
+
+    func debug(_ msg: @autoclosure () -> String) {
+        CompilerControl.logger.debug(.init(stringLiteral: msg()))
+    }
+
+    /// Suspend the current task until the compiler state changes
+    private func waitForStateChange() async {
+        await stateWaitingQueue.wait()
+    }
+
+    init(eventLoopGroup: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton) {
+        self.eventLoop = eventLoopGroup.any()
+        self.state = .initializing // XXX need to understand the service-lifecyle thing
+    }
+
+    /// Run the Sass compiler service
+    func run() async {
+        precondition(state.isInitializing, "CompilerControl.run while \(state)")
+
+//        while !Task.isCancelled {
+            do {
+                setState(.initializing)
+
+//                startCount += 1
+
+                let instance = CompilerInstance(eventLoop: eventLoop)
+
+                async let instanceResult = instance.run()
+                debug("Compiler is starting, waiting for ready")
+                let ready = await instance.waitUntilReady()
+                precondition(ready)
+
+                debug("Compiler is started, starting healthcheck")
+                setState(.checking(instance))
+
+                try! await Task.sleep(for: .milliseconds(200))
+
+                debug("Compiler is fine, we hope, stopping it...")
+                await instance.stop(error: ProtocolError("Time To Stop"))
+//
+//                let versions = try await sendVersionRequest(to: child)
+//                try versions.check()
+//                self.versions = versions
+//
+//                // Might already be quiescing here, race with msgloop task
+//                if state.isChecking {
+//                    setState(.running(child))
+//                    await waitForStateChange()
+//                }
+//
+//                await messageLoopTask
+//                precondition(state.isQuiescing, "Expected quiescing, is \(state)")
+//
+//                debug("Quiescing work for \(Task.isCancelled ? "shutdown" : "restart")")
+//                await quiesce()
+//                debug("Quiesce complete, no outstanding compilations")
+
+                try await instanceResult
+
+            } catch is CancellationError {
+                // means we got cancelled waiting for the version query - go straight to shutdown.
+            } catch {
+                setState(.broken(error))
+//                debug("Can't start the compiler at all: \(error)")
+//                await stopAndCancelWork(with: error)
+//                while state.isBroken {
+//                    await waitForStateChange()
+//                }
+//            }
+        }
+
+        setState(.shutdown)
+        debug("Compiler is shutdown")
+    }
+}
+
+
+/// Dumb enum helpers
+extension CompilerControl.State {
+    var isBroken: Bool {
+        if case .broken = self {
+            return true
+        }
+        return false
+    }
+
+    var isChecking: Bool {
+        if case .checking = self {
+            return true
+        }
+        return false
+    }
+
+    var isInitializing: Bool {
+        if case .initializing = self {
+            return true
+        }
+        return false
+    }
+
+    var isQuiescing: Bool {
+        if case .quiescing = self {
+            return true
+        }
+        return false
+    }
+
+    var isRunning: Bool {
+        if case .running = self {
+            return true
+        }
+        return false
+    }
+
+    var isShutdown: Bool {
+        if case .shutdown = self {
+            return true
+        }
+        return false
+    }
+}
