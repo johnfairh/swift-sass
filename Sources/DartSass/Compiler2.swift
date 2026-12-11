@@ -138,10 +138,12 @@ actor CompilerControl: CompilerClient {
     }
 
     func sendVersionRequest() async throws -> Versions {
-        let req = VersionRequest2(compiler: self)
-        return try await req.run()
+
+        try await CompilerRequests.getVersions(compiler: self)
 
         // timer goes as a concurrent task in a group that I suppose resets the compiler if it fires
+
+        // no retry for version
     }
 
     // MARK: Request APIs
@@ -176,6 +178,15 @@ actor CompilerControl: CompilerClient {
             // await instance.stopSequence()
         case .broken, .shutdown, .initializing:
             // panic - how did we get out of a running state without stopping the sequence
+        }
+    }
+
+    func reportProtocolError(_ error: ProtocolError) async {
+        switch state {
+        case .checking(let instance), .running(let instance), .quiescing(let instance):
+            // await instance.forceStop(error)
+        case .broken, .shutdown, .initializing:
+            // panic - have a started sequence
         }
     }
 }

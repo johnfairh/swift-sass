@@ -6,22 +6,26 @@
 //
 import Synchronization
 
+// MARK: Request protocol
+
 typealias ProtobufBytes = Array<UInt8>
 
 typealias RequestMessage = ProtobufBytes
 
+/// This is the interface to requests from the compiler -- all it can do is
+/// be cancelled or receive (binary) messages.
 protocol Request {
-    nonisolated var compilationID: UInt32 { get }
-    nonisolated var debugPrefix: String { get }
+    var compilationID: UInt32 { get }
+    var debugPrefix: String { get }
 
-    nonisolated func send(_ message: RequestMessage)
-    nonisolated func abandon(_ error: ProtocolError)
+    func send(_ message: RequestMessage)
+    func abandon(_ error: ProtocolError)
 }
 
 // MARK: Request ID allocation
 
 enum RequestID {
-    private static let _next = Atomic<UInt32>(4000)
+    private static let _next = Atomic<UInt32>(4000) /* eyecatcher */
     static var next: UInt32 {
         _next.wrappingAdd(1, ordering: .relaxed).oldValue
     }
@@ -31,9 +35,13 @@ enum RequestID {
     }
 }
 
-// MARK: Message queue sending & receiving for requests
+// MARK: Request Message Queue
 
-fileprivate struct MessageQueue {
+/// This is the object passed around the compiler to represent the request.
+/// It has identity and implements a message queue for the request task
+/// to read from.
+fileprivate struct RequestMessageQueue: Request {
+    let compilationID: UInt32
     let debugPrefix: String
 
     typealias RequestMessageQueue = AsyncThrowingStream<RequestMessage, any Error>
@@ -41,7 +49,8 @@ fileprivate struct MessageQueue {
     let queue: RequestMessageQueue
     let continuation: RequestMessageQueue.Continuation
 
-    init(debugPrefix: String) {
+    init(compilationID: UInt32, debugPrefix: String) {
+        self.compilationID = compilationID
         self.debugPrefix = debugPrefix
         (queue, continuation) = RequestMessageQueue.makeStream()
     }
@@ -56,6 +65,8 @@ fileprivate struct MessageQueue {
 
     func pump<T>(with: (Sass_EmbeddedProtocol_OutboundMessage) async throws -> T?) async throws -> T {
         for try await message in queue {
+            // The ProtoBuf decode happens on the next line - runs for each request
+            // on its own task.
             let msg = try Sass_EmbeddedProtocol_OutboundMessage(serializedBytes: message)
             if let finished = try await with(msg) {
                 return finished
@@ -72,40 +83,23 @@ fileprivate struct MessageQueue {
 
 // MARK: Version Request
 
-actor VersionRequest2: Request {
-    private let compiler: CompilerClient
+enum CompilerRequests {
+    static func getVersions(compiler: CompilerControl) async throws -> Versions {
+        let requestID = RequestID.next
+        let messageQueue = RequestMessageQueue(compilationID: 0, debugPrefix: "VerID=\(requestID)")
 
-    nonisolated let compilationID = UInt32(0) // Version is always zero
-    nonisolated let requestID: UInt32 // our ID for uniqueness/debug
-    nonisolated let debugPrefix: String
-
-    fileprivate let queue: MessageQueue
-
-    init(compiler: CompilerClient) {
-        let reqID = RequestID.next
-        let debugPrefix = "VerID=\(reqID)"
-        self.requestID = reqID
-        self.debugPrefix = debugPrefix
-        self.queue = MessageQueue(debugPrefix: debugPrefix)
-        self.compiler = compiler
-    }
-
-    nonisolated func send(_ message: RequestMessage) { queue.send(message) }
-    nonisolated func abandon(_ error: ProtocolError) { queue.abandon(error) }
-
-    func run() async throws -> Versions {
         let versionRequest = Sass_EmbeddedProtocol_InboundMessage.VersionRequest.with {
             $0.id = requestID
         }
-        try await compiler.startSequence(for: self, message: try versionRequest.serializedBytes())
-        defer { await compiler.stopSequence(for: self) }
+        try await compiler.startSequence(for: messageQueue, message: try versionRequest.serializedBytes())
+        defer { await compiler.stopSequence(for: messageQueue) }
 
-        return try await queue.pump { msg in
+        return try await messageQueue.pump { msg in
             switch msg.message {
             case .versionResponse(let rsp):
                 return Versions(rsp)
             default:
-                throw ProtocolError("Unexpected response to Version-Req: \(msg)")
+                await compiler.reportProtocolError(ProtocolError("Unexpected response to Version-Req: \(msg)"))
             }
         }
     }
@@ -115,6 +109,8 @@ protocol CompilerClient: Actor {
     func startSequence(for request: Request, message: ProtobufBytes) async throws
     func send(for request: Request, message: ProtobufBytes) async
     func stopSequence(for request: Request) async
+
+    func reportProtocolError(_ error: ProtocolError) async
 }
 
 private func debug(_ msg: @autoclosure () -> String) {
