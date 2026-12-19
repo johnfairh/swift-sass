@@ -13,43 +13,81 @@ import NIOFoundationCompat
 // Theoretically broken with payloads over 2^63 bytes in size because of signed
 // 64-bit sizes in Foundation.Data.
 
-/// A message we want to send to the Sass compiler.
-/// It has two parts: an ID and a protobuf object.
-struct OutboundMessage: Sendable {
-    let compilationID: UInt32
-    let sassInboundMessage: Sass_EmbeddedProtocol_InboundMessage // inbound from compiler's POV
+/// Identify a sequence of requests
+struct CompilationID: Hashable, Sendable {
+    let value: UInt32
 
-    init(_ compilationID: UInt32 = 0, _ sassInboundMessage: Sass_EmbeddedProtocol_InboundMessage = .init()) {
+    init(_ value: UInt32) {
+        self.value = value
+    }
+
+    /// Special ID for version messages
+    static let version = CompilationID(.min)
+
+    /// Special ID for protocol-error messages
+    static let protocolError = CompilationID(.max)
+}
+
+typealias ProtobufBytes = Array<UInt8>
+
+/// A message we want to send to the Sass compiler.
+/// It has two parts: an ID and a serialized protobuf message
+struct OutboundMessage: Sendable {
+    let compilationID: CompilationID
+    let protobufBytes: ProtobufBytes
+
+    /// Store the fields
+    init(_ compilationID: CompilationID, _ protobufBytes: ProtobufBytes) {
         self.compilationID = compilationID
-        self.sassInboundMessage = sassInboundMessage
+        self.protobufBytes = protobufBytes
+    }
+
+    /// Encode a protobuf message - possibly slow
+    init(_ compilationID: CompilationID, _ message: Sass_EmbeddedProtocol_InboundMessage) {
+        // Every protobuf we make must be encodable
+        self.init(compilationID, try! message.serializedBytes())
     }
 
     // Factories
 
-    static func compileRequest(_ id: UInt32, builder: (inout Sass_EmbeddedProtocol_InboundMessage.CompileRequest) -> Void) -> OutboundMessage {
-        .init(id, .with { builder(&$0.compileRequest) })
+    /// Construct a compilation request message
+    static func compileRequest(_ id: CompilationID, builder: (inout Sass_EmbeddedProtocol_InboundMessage.CompileRequest) -> Void) -> OutboundMessage {
+        OutboundMessage(id, .with { builder(&$0.compileRequest) })
     }
 
+    /// Construct a version request message
     static func versionRequest(builder: (inout Sass_EmbeddedProtocol_InboundMessage.VersionRequest) -> Void) -> OutboundMessage {
-        .init(0, .with { builder(&$0.versionRequest) })
-    }
-
-    // Accessors
-
-    var versionRequest: Sass_EmbeddedProtocol_InboundMessage.VersionRequest {
-        sassInboundMessage.versionRequest
+        OutboundMessage(.version, .with { builder(&$0.versionRequest) })
     }
 }
 
-/// A message we've decoded from the Sass compiler.
-/// It has two parts: an ID and a protobuf object.
-struct InboundMessage: Sendable {
-    let compilationID: UInt32
-    let sassOutboundMessage: Sass_EmbeddedProtocol_OutboundMessage // outbound from compiler's POV
+/// A raw message we've received from the Sass compiler.
+/// It has two parts: an ID and a payload whose decode may be expensive.
+struct RawInboundMessage: Sendable {
+    let compilationID: CompilationID
+    let protobufBytes: ProtobufBytes
 
-    init(_ compilationID: UInt32 = 0, _ sassOutboundMessage: Sass_EmbeddedProtocol_OutboundMessage = .init()) {
-        self.compilationID = compilationID
-        self.sassOutboundMessage = sassOutboundMessage
+    init(_ compilationID: UInt32, _ protobufBytes: ProtobufBytes) {
+        self.compilationID = CompilationID(compilationID)
+        self.protobufBytes = protobufBytes
+    }
+}
+
+/// A decoded message received from the compiler.
+struct DecodedInboundMessage: Sendable {
+    let compilationID: CompilationID
+    let message: Sass_EmbeddedProtocol_OutboundMessage // outbound from compiler's POV
+
+    init(_ compilationID: UInt32, _ message: Sass_EmbeddedProtocol_OutboundMessage) {
+        self.compilationID = CompilationID(compilationID)
+        self.message = message
+    }
+
+    /// Try to decode bytes from the compiler to a message.
+    /// Can be expensive (think returning the final stylesheet) and can fail (compiler nonsense)
+    init(_ rawMessage: RawInboundMessage) throws {
+        self.compilationID = rawMessage.compilationID
+        self.message = try Sass_EmbeddedProtocol_OutboundMessage(serializedBytes: rawMessage.protobufBytes)
     }
 }
 
@@ -61,12 +99,11 @@ final class ProtocolWriter: MessageToByteEncoder {
     ///
     /// - parameter message: The message to send to the compiler.
     /// - throws: Something from protobuf if it can't understand its own types.
-    func encode(data: OutboundMessage, out: inout ByteBuffer) throws {
-        let buffer = try data.sassInboundMessage.serializedData()
-        let idLength = Varint.encodedLength(of: data.compilationID)
-        out.writeVarint(UInt64(buffer.count + idLength))
-        out.writeVarint(UInt64(data.compilationID))
-        out.writeData(buffer)
+    func encode(data: OutboundMessage, out: inout ByteBuffer) {
+        let idLength = Varint.encodedLength(of: data.compilationID.value)
+        out.writeVarint(UInt64(data.protobufBytes.count + idLength))
+        out.writeVarint(UInt64(data.compilationID.value))
+        out.writeData(data.protobufBytes)
     }
 
     /// Add a channel handler matching the protocol writer.
@@ -77,7 +114,7 @@ final class ProtocolWriter: MessageToByteEncoder {
 
 /// Logic to parse and decode Sass protocol messages
 final class ProtocolReader: ByteToMessageDecoder {
-    typealias InboundOut = InboundMessage
+    typealias InboundOut = RawInboundMessage
 
     enum State {
         /// Waiting for a new message
@@ -123,15 +160,18 @@ final class ProtocolReader: ByteToMessageDecoder {
 
             return .continue
 
-        case .waitBody(let compilationID, let bodyLength):
+        case .waitBody(let compilationID32, let bodyLength):
             guard buffer.readableBytes >= bodyLength else {
                 return .needMoreData
             }
 
-            var sassOutboundMessage = Sass_EmbeddedProtocol_OutboundMessage()
-            try sassOutboundMessage.merge(serializedData: buffer.readData(length: Int(bodyLength))!)
+            let message = RawInboundMessage(
+                compilationID32,
+                buffer.readBytes(length: Int(bodyLength))!
+            )
+
             state = .waitHeader
-            context.fireChannelRead(wrapInboundOut(InboundMessage(compilationID, sassOutboundMessage)))
+            context.fireChannelRead(wrapInboundOut(message))
 
             return .continue
         }

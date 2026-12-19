@@ -6,7 +6,8 @@
 //
 
 import struct Foundation.URL
-import Atomics
+import Synchronization
+import Sass
 
 /// The results of loading a stylesheet through an importer.
 public struct ImporterResults: Sendable {
@@ -54,7 +55,7 @@ public final class ImporterContext: Sendable {
     }
 
     private let _containingURL: URL?
-    private let containingURLAccessed: ManagedAtomic<Bool>
+    private let containingURLAccessed: Atomic<Bool>
     var containingURLUnused: Bool {
         !containingURLAccessed.load(ordering: .relaxed)
     }

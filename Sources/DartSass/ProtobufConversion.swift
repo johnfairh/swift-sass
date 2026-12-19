@@ -182,13 +182,13 @@ extension SourceMapStyle {
 
 // MARK: Inbound message polymorphism
 
-extension InboundMessage {
+extension DecodedInboundMessage {
     var requestID: UInt32? {
-        switch sassOutboundMessage.message {
+        switch message.message {
         case .error, nil:
             return nil
         case .compileResponse, .canonicalizeRequest, .importRequest, .fileImportRequest, .functionCallRequest, .logEvent:
-            return compilationID
+            return compilationID.value
         case .versionResponse(let m):
             return m.id
         }
@@ -196,7 +196,7 @@ extension InboundMessage {
 
     var logMessage: String {
         let compID = "CompID=\(compilationID)"
-        return sassOutboundMessage.message?.logMessage(compID: compID) ?? "\(compID) missing message"
+        return message.message?.logMessage(compID: compID) ?? "\(compID) missing message"
     }
 }
 

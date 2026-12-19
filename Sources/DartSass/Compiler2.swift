@@ -53,7 +53,6 @@ actor CompilerControl: CompilerClient {
 
     /// Change the compiler state and resume anyone waiting.
     private func setState(_ state: State, fn: String = #function) {
-        debug("\(fn): \(self.state) -> \(state)")
         self.state = state
         Task.detached { await self.stateWaitingQueue.kick() } // XXX ???
     }
@@ -94,27 +93,28 @@ actor CompilerControl: CompilerClient {
 
                 async let instanceResult = instance.run()
                 debug("Compiler is starting, waiting for ready")
-                try await instance.waitUntilReady() // throw -> Broken Loop
+                try await instance.waitUntilReady() // throw -> Broken loop
 
-                debug("Compiler is started, starting healthcheck")
+                debug("Compiler is ready, starting healthcheck")
                 setState(.checking(instance))
 
-                // throw -> Broken Loop, no need to quiesce
+                // throw -> Broken loop, no need to quiesce
                 let versions = try await CompilerRequests.getVersions(compiler: self)
                 try versions.check()
+                print(versions)
                 // XXX self.versions = versions
 
                 debug("Compiler healthcheck OK, going running")
                 setState(.running(instance))
                 let stopError = await instanceResult
-
-                setState(.quiescing(instance, stopError ?? ProtocolError("Unknown Instance Task Stop")))
-                debug("Quiescing work for \(Task.isCancelled ? "shutdown" : "restart")")
+                let quiesceError = stopError ?? ProtocolError("Unknown Instance Task Stop")
+                setState(.quiescing(instance, quiesceError))
+                debug("Quiescing work for \(Task.isCancelled ? "shutdown" : "restart"): \(quiesceError)")
                 await instance.quiesce()
                 debug("Quiesce complete, no outstanding compilations")
-
             } catch is CancellationError {
                 // means we got cancelled waiting for the version query - go straight to shutdown.
+                debug("Caught CancellationError - shutting down")
             } catch {
                 // Unrecoverable during startup -- bad unix stuff or version failure
                 setState(.broken(error))
@@ -141,7 +141,7 @@ actor CompilerControl: CompilerClient {
 
     // MARK: Request APIs
 
-    func startSequence(for request: any Request, message: ProtobufBytes) async throws {
+    func startSequence(for request: any Request, message: OutboundMessage) async throws {
         switch state {
         case .broken(let error):
             throw LifecycleError("Can't start request, compiler failed to start: \(error)")
@@ -163,10 +163,10 @@ actor CompilerControl: CompilerClient {
         }
     }
 
-    func send(for request: any Request, message: ProtobufBytes) async {
+    func send(for request: any Request, message: OutboundMessage) async {
         switch state {
         case .checking(let instance), .running(let instance):
-            await instance.send(for: request, message: message)
+            await instance.send(message: message)
         case .quiescing:
             request.debug("Dropping message in quiescing")
         case .broken, .shutdown, .initializing:

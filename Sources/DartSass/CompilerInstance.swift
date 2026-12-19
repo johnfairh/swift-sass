@@ -64,7 +64,6 @@ actor CompilerInstance {
         if let stopError { throw stopError }
         if outbound != nil { return }
 
-        debug("CompilerInstance WaitUntilReady: waiting")
         await withCheckedContinuation { cont in
             waitUntilReadyContinuation = cont
         }
@@ -73,14 +72,13 @@ actor CompilerInstance {
 
     private func kickWaitUntilReady() {
         if let waitUntilReadyContinuation {
-            debug("CompilerInstance WaitUntilReady: kicking")
             self.waitUntilReadyContinuation = nil
             waitUntilReadyContinuation.resume()
         }
     }
 
     // Tracked request sequences
-    private var requestSequences: [UInt32 : any Request]
+    private var requestSequences: [CompilationID : any Request]
 
     // Quiesce
     private var quiesceContinuation: CheckedContinuation<Void, Never>?
@@ -140,20 +138,19 @@ actor CompilerInstance {
 
     /// Throws only if the process fails to start, otherwise returns its exit status
     func runChildProcess(inputFD: FileDescriptor, outputFD: FileDescriptor) async throws {
+
+        let (url, args) = try DartSassEmbedded.getURLAndArgs()
+
         let ts = try await Subprocess.run(
-            .path(FilePath("/Users/johnf/project/PipeExplore/Child.rb")),
-            arguments: .init(["Argy"]),
+            .path(FilePath(url.path(percentEncoded: false))),
+            arguments: .init(args),
             input: .fileDescriptor(inputFD, closeAfterSpawningProcess: true),
             output: .fileDescriptor(outputFD, closeAfterSpawningProcess: true),
             error: .discarded) { execution in
                 processID = execution.processIdentifier
             }.terminationStatus
 
-        if !isStopping {
-            stopInstance(error: ProtocolError("Compiler process exitted unexpectedly: \(ts)"))
-        } else {
-            debug("CompilerInstance process exit while already stopping: \(ts)")
-        }
+        stopInstance(error: ProtocolError("Compiler process exitted unexpectedly: \(ts)"))
     }
 
     /// Throws only if the NIO setup gorp goes wrong
@@ -163,7 +160,7 @@ actor CompilerInstance {
                 self.eventLoop.makeCompletedFuture {
                     try ProtocolWriter.addHandlerSync(to: ch)
                     try ProtocolReader.addHandlerSync(to: ch)
-                    return try NIOAsyncChannel<InboundMessage, OutboundMessage>(wrappingChannelSynchronously: ch)
+                    return try NIOAsyncChannel<RawInboundMessage, OutboundMessage>(wrappingChannelSynchronously: ch)
                 }
             }
 
@@ -188,7 +185,7 @@ actor CompilerInstance {
 
     // Message Sequence Control
 
-    func startSequence(for request: any Request, message: ProtobufBytes) throws {
+    func startSequence(for request: any Request, message: OutboundMessage) async throws {
         // Actor concurrency window, compiler just reset or something
         if let stopError {
             request.debug("CI::startSequence already stopping, rethrowing \(stopError)")
@@ -196,12 +193,12 @@ actor CompilerInstance {
         }
 
         // precondition !quiescing?
-        precondition(requestSequences[request.compilationID] == nil, "Duplicate compilation IDs?")
+        precondition(requestSequences[message.compilationID] == nil, "Duplicate compilation IDs?")
 
         // cannot throw from here after committing to track the sequence
         requestSequences[request.compilationID] = request
 
-        send(for: request, message: message)
+        await send(message: message)
     }
 
     func stopSequence(for request: any Request) {
@@ -210,14 +207,14 @@ actor CompilerInstance {
         kickQuiesce()
     }
 
-    func send(for request: any Request, message: ProtobufBytes) {
+    func send(message: OutboundMessage) async {
         guard !isStopping else {
-            request.debug("CI::send while stopping, ignoring message")
+            debug("CI::send while stopping, ignoring message for CID \(message.compilationID)")
             return
         }
 
         do {
-            // try await outbound.write(message) // == writeAndFlush
+            try await outbound?.write(message) // == writeAndFlush
         } catch {
             // historically tough to reliably hit this error.  if we kill the process while trying
             // to write to it we get this on Darwin maybe 20% of the time vs. the write working,
@@ -227,12 +224,12 @@ actor CompilerInstance {
         }
     }
 
-    private func receive(message: InboundMessage) {
+    private func receive(message: RawInboundMessage) {
         let compilationID = message.compilationID
 
         if let request = requestSequences[compilationID] {
-            request.send(message.sassOutboundMessage)
-        } else if compilationID == .max {
+            request.receive(message)
+        } else if compilationID == .protocolError {
             preconditionFailure("Got ProtocolError or something .max ID")
         } else {
             // XXX try to decode the thing

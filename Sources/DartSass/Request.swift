@@ -8,11 +8,7 @@ import Synchronization
 
 // MARK: Request protocol
 
-typealias ProtobufBytes = Array<UInt8>
-
 typealias RequestMessage = ProtobufBytes
-
-typealias CompilationID = UInt32
 
 /// This is the interface to requests from the compiler -- all it can do is
 /// be cancelled or receive (binary) messages.
@@ -21,7 +17,7 @@ protocol Request: Sendable {
     var debugPrefix: String { get }
     var isChecking: Bool { get }
 
-    func send(_ message: RequestMessage) // XXX this is a dumb name
+    func receive(_ message: RawInboundMessage)
     func abandon(_ error: ProtocolError)
 }
 
@@ -50,16 +46,16 @@ enum RequestID {
 /// It has identity and implements a message queue for the request task
 /// to read from.
 fileprivate struct RequestMessageQueue: Request {
-    let compilationID: UInt32
+    let compilationID: CompilationID
     let debugPrefix: String
     let isChecking: Bool
 
-    typealias RequestMessageStream = AsyncThrowingStream<RequestMessage, any Error>
+    typealias RequestMessageStream = AsyncThrowingStream<RawInboundMessage, any Error>
 
     let queue: RequestMessageStream
     let continuation: RequestMessageStream.Continuation
 
-    init(compilationID: UInt32, debugPrefix: String, isChecking: Bool) {
+    init(compilationID: CompilationID, debugPrefix: String, isChecking: Bool) {
         self.compilationID = compilationID
         self.debugPrefix = debugPrefix
         self.isChecking = isChecking
@@ -67,10 +63,10 @@ fileprivate struct RequestMessageQueue: Request {
     }
 
     static func forVersion(requestID: UInt32) -> RequestMessageQueue {
-        .init(compilationID: 0, debugPrefix: "VerID=\(requestID)", isChecking: true)
+        .init(compilationID: .version, debugPrefix: "VerID=\(requestID)", isChecking: true)
     }
 
-    func send(_ message: RequestMessage) {
+    func receive(_ message: RawInboundMessage) {
         continuation.yield(message)
     }
 
@@ -78,11 +74,10 @@ fileprivate struct RequestMessageQueue: Request {
         continuation.finish(throwing: error)
     }
 
-    func pump<T>(with: (Sass_EmbeddedProtocol_OutboundMessage) async throws -> T?) async throws -> T {
-        for try await message in queue {
-            // The ProtoBuf decode happens on the next line - runs for each request
-            // on its own task.
-            let msg = try Sass_EmbeddedProtocol_OutboundMessage(serializedBytes: message)
+    func pump<T>(with: (DecodedInboundMessage) async throws -> T?) async throws -> T {
+        for try await rawMessage in queue {
+            // The ProtoBuf decode happens on the next line
+            let msg = try DecodedInboundMessage(rawMessage)
             if let finished = try await with(msg) {
                 return finished
             }
@@ -103,14 +98,14 @@ enum CompilerRequests {
         let requestID = RequestID.next
         let messageQueue = RequestMessageQueue.forVersion(requestID: requestID)
 
-        let versionRequest = Sass_EmbeddedProtocol_InboundMessage.VersionRequest.with {
+        let versionRequest = OutboundMessage.versionRequest {
             $0.id = requestID
         }
-        try await compiler.startSequence(for: messageQueue, message: try versionRequest.serializedBytes())
+        try await compiler.startSequence(for: messageQueue, message: versionRequest)
         defer { await compiler.stopSequence(for: messageQueue) }
 
         return try await messageQueue.pump { msg in
-            switch msg.message {
+            switch msg.message.message {
             case .versionResponse(let rsp):
                 return Versions(rsp)
             default:
@@ -122,8 +117,8 @@ enum CompilerRequests {
 }
 
 protocol CompilerClient: Actor {
-    func startSequence(for request: Request, message: ProtobufBytes) async throws
-    func send(for request: Request, message: ProtobufBytes) async
+    func startSequence(for request: Request, message: OutboundMessage) async throws
+    func send(for request: Request, message: OutboundMessage) async
     func stopSequence(for request: Request) async
 
     func reportProtocolError(for request: Request, error: ProtocolError) async

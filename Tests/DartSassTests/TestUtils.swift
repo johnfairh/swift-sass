@@ -11,99 +11,99 @@ import Foundation
 import Logging
 @testable import DartSass
 
-class DartSassTestCase: XCTestCase {
-
-    var eventLoopGroup: EventLoopGroup! = nil
-
-    var compilersToShutdown: [Compiler] = []
-
-    var testSuspend: TestSuspend?
-
-    override func setUpWithError() throws {
-        XCTAssertNil(eventLoopGroup)
-        eventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        LoggerBackend.setup()
-    }
-
-    override func tearDown() async throws {
-        for compiler in compilersToShutdown {
-            await compiler.shutdownGracefully()
-        }
-        compilersToShutdown = []
-        try await eventLoopGroup.shutdownGracefully()
-        eventLoopGroup = nil
-        DartSass.TestSuspend = nil
-        testSuspend = nil
-    }
-
-    func newCompiler(importers: [ImportResolver] = []) throws -> Compiler {
-        try newCompiler(importers: importers, functions: [:])
-    }
-
-    func newCompiler(importers: [ImportResolver] = [], functions: SassFunctionMap) throws -> Compiler {
-        let c = try Compiler(eventLoopGroup: eventLoopGroup,
-                             importers: importers,
-                             functions: functions)
-        compilersToShutdown.append(c)
-        return c
-    }
-
-    func newCompiler(deprecationControl: DeprecationControl) throws -> Compiler {
-        let c = try Compiler(eventLoopGroup: eventLoopGroup, deprecationControl: deprecationControl)
-        compilersToShutdown.append(c)
-        return c
-    }
-
-    func newBadCompiler(timeout: Int = 1) async throws -> Compiler {
-        let c = Compiler(eventLoopGroup: eventLoopGroup,
-                         embeddedCompilerFileURL: URL(fileURLWithPath: "/usr/bin/tail"),
-                         timeout: timeout)
-        await c.setVersionsResponder(TestVersionsResponder())
-        compilersToShutdown.append(c)
-        return c
-    }
-
-    // Helper to stop a process
-    func stopProcess(pid: Int32) {
-        // This seems super flakey on Linux in particular, have upgraded from SIGTERM to SIGKILL
-        // but still sometimes the process doesn't die and happily services the compilation...
-        let rc = kill(pid, SIGKILL)
-        XCTAssertEqual(0, rc)
-        print("XCKilled compiler process \(pid)")
-    }
-
-    // Helper to trigger & validate a protocol error
-    func checkProtocolError(_ compiler: Compiler, _ text: String? = nil, protocolNotLifecycle: Bool = true) async {
-        do {
-            let results = try await compiler.compile(string: "")
-            XCTFail("Managed to compile with compiler that should have failed: \(results)")
-        } catch {
-            if (error is ProtocolError && protocolNotLifecycle) ||
-                (error is LifecycleError && !protocolNotLifecycle) {
-                if let text {
-                    let errText = String(describing: error)
-                    XCTAssertTrue(errText.contains(text))
-                }
-            } else {
-                XCTFail("Unexpected error: \(error)")
-            }
-        }
-    }
-
-    // Helper to check a compiler is working normally
-    func checkCompilerWorking(_ compiler: Compiler) async throws {
-        let results = try await compiler.compile(string: "")
-        XCTAssertEqual("", results.css)
-    }
-
-    func setSuspend(at point: TestSuspendPoint) async {
-        if testSuspend == nil {
-            testSuspend = TestSuspend()
-            DartSass.TestSuspend = testSuspend
-        }
-        await testSuspend?.setSuspend(at: point)
-    }
-}
+//class DartSassTestCase: XCTestCase {
+//
+//    var eventLoopGroup: EventLoopGroup! = nil
+//
+//    var compilersToShutdown: [Compiler] = []
+//
+//    var testSuspend: TestSuspend?
+//
+//    override func setUpWithError() throws {
+//        XCTAssertNil(eventLoopGroup)
+//        eventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+//        LoggerBackend.setup()
+//    }
+//
+//    override func tearDown() async throws {
+//        for compiler in compilersToShutdown {
+//            await compiler.shutdownGracefully()
+//        }
+//        compilersToShutdown = []
+//        try await eventLoopGroup.shutdownGracefully()
+//        eventLoopGroup = nil
+//        DartSass.TestSuspend = nil
+//        testSuspend = nil
+//    }
+//
+//    func newCompiler(importers: [ImportResolver] = []) throws -> Compiler {
+//        try newCompiler(importers: importers, functions: [:])
+//    }
+//
+//    func newCompiler(importers: [ImportResolver] = [], functions: SassFunctionMap) throws -> Compiler {
+//        let c = try Compiler(eventLoopGroup: eventLoopGroup,
+//                             importers: importers,
+//                             functions: functions)
+//        compilersToShutdown.append(c)
+//        return c
+//    }
+//
+//    func newCompiler(deprecationControl: DeprecationControl) throws -> Compiler {
+//        let c = try Compiler(eventLoopGroup: eventLoopGroup, deprecationControl: deprecationControl)
+//        compilersToShutdown.append(c)
+//        return c
+//    }
+//
+//    func newBadCompiler(timeout: Int = 1) async throws -> Compiler {
+//        let c = Compiler(eventLoopGroup: eventLoopGroup,
+//                         embeddedCompilerFileURL: URL(fileURLWithPath: "/usr/bin/tail"),
+//                         timeout: timeout)
+//        await c.setVersionsResponder(TestVersionsResponder())
+//        compilersToShutdown.append(c)
+//        return c
+//    }
+//
+//    // Helper to stop a process
+//    func stopProcess(pid: Int32) {
+//        // This seems super flakey on Linux in particular, have upgraded from SIGTERM to SIGKILL
+//        // but still sometimes the process doesn't die and happily services the compilation...
+//        let rc = kill(pid, SIGKILL)
+//        XCTAssertEqual(0, rc)
+//        print("XCKilled compiler process \(pid)")
+//    }
+//
+//    // Helper to trigger & validate a protocol error
+//    func checkProtocolError(_ compiler: Compiler, _ text: String? = nil, protocolNotLifecycle: Bool = true) async {
+//        do {
+//            let results = try await compiler.compile(string: "")
+//            XCTFail("Managed to compile with compiler that should have failed: \(results)")
+//        } catch {
+//            if (error is ProtocolError && protocolNotLifecycle) ||
+//                (error is LifecycleError && !protocolNotLifecycle) {
+//                if let text {
+//                    let errText = String(describing: error)
+//                    XCTAssertTrue(errText.contains(text))
+//                }
+//            } else {
+//                XCTFail("Unexpected error: \(error)")
+//            }
+//        }
+//    }
+//
+//    // Helper to check a compiler is working normally
+//    func checkCompilerWorking(_ compiler: Compiler) async throws {
+//        let results = try await compiler.compile(string: "")
+//        XCTAssertEqual("", results.css)
+//    }
+//
+//    func setSuspend(at point: TestSuspendPoint) async {
+//        if testSuspend == nil {
+//            testSuspend = TestSuspend()
+//            DartSass.TestSuspend = testSuspend
+//        }
+//        await testSuspend?.setSuspend(at: point)
+//    }
+//}
 
 extension String {
     func write(to url: URL) throws {
@@ -174,25 +174,25 @@ final class HangingAsyncImporter: Importer {
     }
 }
 
-struct TestVersionsResponder: VersionsResponder {
-    static let defaultVersions =
-        Versions(protocolVersionString: Versions.minProtocolVersion.toString(),
-                 packageVersionString: "0.0.1",
-                 compilerVersionString: "0.0.1",
-                 compilerName: "ProbablyDartSass")
-
-    private let versions: Versions
-    init(_ versions: Versions = Self.defaultVersions) {
-        self.versions = versions
-    }
-
-    func provideVersions(msg: OutboundMessage) async -> InboundMessage? {
-        try? await Task.sleep(for: .milliseconds(100))
-        return .init(0, .with {
-            $0.versionResponse = .init(versions, id: msg.versionRequest.id)
-        })
-    }
-}
+//struct TestVersionsResponder: VersionsResponder {
+//    static let defaultVersions =
+//        Versions(protocolVersionString: Versions.minProtocolVersion.toString(),
+//                 packageVersionString: "0.0.1",
+//                 compilerVersionString: "0.0.1",
+//                 compilerName: "ProbablyDartSass")
+//
+//    private let versions: Versions
+//    init(_ versions: Versions = Self.defaultVersions) {
+//        self.versions = versions
+//    }
+//
+//    func provideVersions(msg: OutboundMessage) async -> InboundMessage? {
+//        try? await Task.sleep(for: .milliseconds(100))
+//        return .init(0, .with {
+//            $0.versionResponse = .init(versions, id: msg.versionRequest.id)
+//        })
+//    }
+//}
 
 extension XCTest {
     func XCTAssertThrowsErrorA<T>(
@@ -256,23 +256,23 @@ struct TestCaseError: Error {}
 ///
 /// Nothing here to do with syncing or waiting for the compiler to be in a suitable state,
 /// caller's responsibility.
-extension Compiler {
-    func assertStartCount(_ count: Int) {
-        XCTAssertEqual(count, startCount)
-    }
-
-    var child: CompilerChild {
-        state.child!
-    }
-
-    func tstReceive(message: InboundMessage) async {
-        await child.receive(message: message)
-    }
-
-    func tstSend(message: OutboundMessage) async {
-        await child.send(message: message)
-    }
-}
+//extension Compiler {
+//    func assertStartCount(_ count: Int) {
+//        XCTAssertEqual(count, startCount)
+//    }
+//
+//    var child: CompilerChild {
+//        state.child!
+//    }
+//
+//    func tstReceive(message: InboundMessage) async {
+//        await child.receive(message: message)
+//    }
+//
+//    func tstSend(message: OutboundMessage) async {
+//        await child.send(message: message)
+//    }
+//}
 
 // MARK: TestSuspend
 
