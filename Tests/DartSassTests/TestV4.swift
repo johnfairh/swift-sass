@@ -13,7 +13,14 @@ class TestV4 {
     func testRun() async throws {
         LoggerBackend.setup()
         let cc = CompilerControl()
-        await cc.run()
+
+        let task = Task {
+            await cc.run()
+        }
+
+        try? await Task.sleep(for: .seconds(1))
+        task.cancel()
+        await task.value
     }
 }
 
