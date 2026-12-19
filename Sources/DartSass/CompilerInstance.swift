@@ -35,13 +35,14 @@ actor CompilerInstance {
     private var stopError: ProtocolError?
     private var isStopping: Bool { stopError != nil }
 
-    func stop(error: ProtocolError) {
+    func stopInstance(error: ProtocolError) {
         if let stopError {
             debug("CompilerInstance double stop. Old: \(stopError.description) New: \(error.description)")
         } else {
             self.stopError = error
             debug("CompilerInstance stop: \(error.description)")
             taskGroup?.cancelAll()
+            requestSequences.values.forEach { $0.abandon(error) }
             kickWaitUntilReady()
         }
     }
@@ -57,15 +58,17 @@ actor CompilerInstance {
     // WaitUntilReady
     private var waitUntilReadyContinuation: CheckedContinuation<Void,Never>?
 
-    func waitUntilReady() async -> Bool {
-        if isStopping { return false }
-        if outbound != nil { return true }
+    func waitUntilReady() async throws {
+        precondition(waitUntilReadyContinuation == nil)
+
+        if let stopError { throw stopError }
+        if outbound != nil { return }
+
         debug("CompilerInstance WaitUntilReady: waiting")
         await withCheckedContinuation { cont in
             waitUntilReadyContinuation = cont
         }
-        debug("CompilerInstance WaitUntilReady: resuming")
-        return await waitUntilReady()
+        try await waitUntilReady()
     }
 
     private func kickWaitUntilReady() {
@@ -76,14 +79,41 @@ actor CompilerInstance {
         }
     }
 
-    init(eventLoop: EventLoop) {
-        self.eventLoop = eventLoop
+    // Tracked request sequences
+    private var requestSequences: [UInt32 : any Request]
+
+    // Quiesce
+    private var quiesceContinuation: CheckedContinuation<Void, Never>?
+
+    func quiesce() async {
+        precondition(quiesceContinuation == nil, "Overlapping quiesce requests")
+
+        if requestSequences.isEmpty { return }
+        debug("Waiting for outstanding requests: \(requestSequences.count)")
+        // XXX Compiler.onStuckQuiesce?()
+
+        await withCheckedContinuation {
+            quiesceContinuation = $0
+        }
+        await quiesce()
     }
 
-    /// Run the compiler.  Throw an error if it couldn't start.  Return if it started and
-    /// then stopped - task may have been cancelled or there was some error.
-    /// (unclear if ctrl needs to know what the error was)
-    func run() async throws {
+    private func kickQuiesce() {
+        if let quiesceContinuation {
+            self.quiesceContinuation = nil
+            quiesceContinuation.resume()
+        }
+    }
+
+    // Init
+
+    init(eventLoop: EventLoop) {
+        self.eventLoop = eventLoop
+        self.requestSequences = .init()
+    }
+
+    /// Run the compiler.   Report errors via stopInstance if anything goes wrong.
+    func run() async -> ProtocolError? {
         do {
             let stdoutPipe = try FileDescriptor.pipe()
             let stdinPipe = try FileDescriptor.pipe()
@@ -103,9 +133,9 @@ actor CompilerInstance {
                 try await group.waitForAll()
             }
         } catch {
-            stop(error: ProtocolError("Compiler setup error: \(error)"))
-            throw error
+            stopInstance(error: ProtocolError("Compiler setup error: \(error)"))
         }
+        return stopError
     }
 
     /// Throws only if the process fails to start, otherwise returns its exit status
@@ -120,7 +150,7 @@ actor CompilerInstance {
             }.terminationStatus
 
         if !isStopping {
-            stop(error: ProtocolError("Compiler process exitted unexpectedly: \(ts)"))
+            stopInstance(error: ProtocolError("Compiler process exitted unexpectedly: \(ts)"))
         } else {
             debug("CompilerInstance process exit while already stopping: \(ts)")
         }
@@ -141,43 +171,72 @@ actor CompilerInstance {
             defer { self.outbound = nil }
             setOutbound(outbound)
 
-            // This right here is the message receive loop
             do {
                 for try await message in inbound {
-                    debug("AsyncCH got MSG")// await receive(message: message)
+                    receive(message: message)
                 }
             } catch is CancellationError {
-                // Assume everything is being cancelled, nothing more to do here
-                debug("AsyncCH cancelled, doing nothing")
+                // Assume everything is being cancelled, nothing more to do here (?) XXX
+                debug("AsyncCH cancelled, doing nothing?")
             } catch {
                 // Called from NIO up the stack if our binary protocol reader has a problem, which
                 // indicates some kind of bad state ultimately due to rubbish from the compiler
-                stop(error: ProtocolError("NIO read from Sass compiler failed: \(error)"))
+                stopInstance(error: ProtocolError("NIO read from Sass compiler failed: \(error)"))
             }
         }
     }
 
-    // Send a message to the compiler.
-    // Somehow gives completion - probably through a higher-level type that wraps the message
-    // Caller is responsible for not getting here until the compiler is ready.
-    // So if it's not ready then it just crashed.
-    // - not-ready (stopping) -> fail(retry(stop-error))
-    // - not-ready (!stopping && !outbound) -> panic (wtf)
-    // - store in hash, write down the pipe, start timer
-    // - if the pipe-send fails then this means we are screwed, it's not the message's fault
-    //   so issue a stop with the fault and do fail(retry(error))
+    // Message Sequence Control
 
-    // Do the version-request thing from scratch, the current stuff is beyond understanding.
-    // Capturing a continuation is good, then an ephemeral task to go async is fine - needs to
-    // be tracked at both levels so that quiesce will work as well as response-finding [I think
-    // merging those two things is a big source of confusion in the current].
-    // So the Instance's job is to give it the result, detach or not from the Instance - this is just
-    // racy, the request object can receive 'quiesce-abort' type stuff after the 'done' it has to ignore.
-    //
-    // this might be overengineering but: I want to track at least the count of I/Os in the instance
-    // at Ctrl, and have everything complete through there.  Maybe the timer is at this level. This way
-    // we can put retry at this control-point.  Will need a double quiesce, first the instance then the
-    // control.
-    func send(message: OutboundMessage) async {
+    func startSequence(for request: any Request, message: ProtobufBytes) throws {
+        // Actor concurrency window, compiler just reset or something
+        if let stopError {
+            request.debug("CI::startSequence already stopping, rethrowing \(stopError)")
+            throw stopError
+        }
+
+        // precondition !quiescing?
+        precondition(requestSequences[request.compilationID] == nil, "Duplicate compilation IDs?")
+
+        // cannot throw from here after committing to track the sequence
+        requestSequences[request.compilationID] = request
+
+        send(for: request, message: message)
+    }
+
+    func stopSequence(for request: any Request) {
+        precondition(requestSequences[request.compilationID] != nil, "Duplicate compilation IDs?")
+        requestSequences[request.compilationID] = nil
+        kickQuiesce()
+    }
+
+    func send(for request: any Request, message: ProtobufBytes) {
+        guard !isStopping else {
+            request.debug("CI::send while stopping, ignoring message")
+            return
+        }
+
+        do {
+            // try await outbound.write(message) // == writeAndFlush
+        } catch {
+            // historically tough to reliably hit this error.  if we kill the process while trying
+            // to write to it we get this on Darwin maybe 20% of the time vs. the write working,
+            // leaving the sigchld handler to clean up.  The test suite forces us down here by
+            // calling the mysterious 'finish' method on the async writer.
+            stopInstance(error: ProtocolError("Write to Sass compiler failed: \(error)"))
+        }
+    }
+
+    private func receive(message: InboundMessage) {
+        let compilationID = message.compilationID
+
+        if let request = requestSequences[compilationID] {
+            request.send(message.sassOutboundMessage)
+        } else if compilationID == .max {
+            preconditionFailure("Got ProtocolError or something .max ID")
+        } else {
+            // XXX try to decode the thing
+            stopInstance(error: ProtocolError("Received message for unknown compilationID \(compilationID), resetting"))
+        }
     }
 }

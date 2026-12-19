@@ -84,7 +84,7 @@ actor CompilerControl: CompilerClient {
     func run() async {
         precondition(state.isInitializing, "CompilerControl.run while \(state)")
 
-//        while !Task.isCancelled {
+        while !Task.isCancelled {
             do {
                 setState(.initializing)
 
@@ -94,46 +94,36 @@ actor CompilerControl: CompilerClient {
 
                 async let instanceResult = instance.run()
                 debug("Compiler is starting, waiting for ready")
-                let ready = await instance.waitUntilReady()
-                precondition(ready)
+                try await instance.waitUntilReady() // throw -> Broken Loop
 
                 debug("Compiler is started, starting healthcheck")
                 setState(.checking(instance))
 
-                try! await Task.sleep(for: .milliseconds(200))
+                // throw -> Broken Loop, no need to quiesce
+                let versions = try await CompilerRequests.getVersions(compiler: self)
+                try versions.check()
+                // XXX self.versions = versions
 
-                debug("Compiler is fine, we hope, stopping it...")
-                await instance.stop(error: ProtocolError("Time To Stop"))
-//
-//                let versions = try await sendVersionRequest(to: child)
-//                try versions.check()
-//                self.versions = versions
-//
-//                // Might already be quiescing here, race with msgloop task
-//                if state.isChecking {
-//                    setState(.running(child))
-//                    await waitForStateChange()
-//                }
-//
-//                await messageLoopTask
-//                precondition(state.isQuiescing, "Expected quiescing, is \(state)")
-//
-//                debug("Quiescing work for \(Task.isCancelled ? "shutdown" : "restart")")
-//                await quiesce()
-//                debug("Quiesce complete, no outstanding compilations")
+                debug("Compiler healthcheck OK, going running")
+                setState(.running(instance))
+                let stopError = await instanceResult
 
-                try await instanceResult
+                setState(.quiescing(instance, stopError ?? ProtocolError("Unknown Instance Task Stop")))
+                debug("Quiescing work for \(Task.isCancelled ? "shutdown" : "restart")")
+                await instance.quiesce()
+                debug("Quiesce complete, no outstanding compilations")
 
             } catch is CancellationError {
                 // means we got cancelled waiting for the version query - go straight to shutdown.
             } catch {
+                // Unrecoverable during startup -- bad unix stuff or version failure
                 setState(.broken(error))
-//                debug("Can't start the compiler at all: \(error)")
-//                await stopAndCancelWork(with: error)
-//                while state.isBroken {
-//                    await waitForStateChange()
-//                }
-//            }
+                debug("Can't start the compiler at all: \(error)")
+                while state.isBroken {
+                    await waitForStateChange()
+                    // XXX need to manually check for cancellation in this loop
+                }
+            }
         }
 
         setState(.shutdown(Date()))
@@ -152,55 +142,56 @@ actor CompilerControl: CompilerClient {
     // MARK: Request APIs
 
     func startSequence(for request: any Request, message: ProtobufBytes) async throws {
-        while true {
-            switch state {
-            case .broken(let error):
-                throw LifecycleError("Can't start request, compiler failed to start: \(error)")
-            case .shutdown(let date):
-                throw LifecycleError("Can't start request, no recovery: subsystem was shut down at \(date)")
-            case .quiescing(_, let error):
-                if request.isChecking {
-                    request.debug("Checking-phase request caught by quiesce")
-                    throw error
-                }
-            case .initializing:
-                precondition(!request.isChecking, "Checking-phase request escaped to .initializing: \(request.debugPrefix)")
-            case .checking(let instance):
-                if request.isChecking {
-                    fallthrough
-                }
-            case .running(let instance):
-                // try await instance.startSequence()
-                return
+        switch state {
+        case .broken(let error):
+            throw LifecycleError("Can't start request, compiler failed to start: \(error)")
+        case .shutdown(let date):
+            throw LifecycleError("Can't start request, no recovery: subsystem was shut down at \(date)")
+        case .initializing, .quiescing:
+            precondition(!request.isChecking, "Checking-phase request escaped to .initializing / .quiescing: \(request.debugPrefix)")
+            await waitForStateChange()
+            try await startSequence(for: request, message: message) // recurse
+        case .checking(let instance):
+            if !request.isChecking {
+                await waitForStateChange()
+                try await startSequence(for: request, message: message) // recurse
+            } else {
+                fallthrough
             }
-            // WAIT-FOR-STATECHANGE
+        case .running(let instance):
+            try await instance.startSequence(for: request, message: message)
         }
     }
 
     func send(for request: any Request, message: ProtobufBytes) async {
         switch state {
         case .checking(let instance), .running(let instance):
-            // await instance.send()
-        case .broken, .shutdown, .initializing, .quiescing:
-            // log and drop it
+            await instance.send(for: request, message: message)
+        case .quiescing:
+            request.debug("Dropping message in quiescing")
+        case .broken, .shutdown, .initializing:
+            // panic - how did we get out of a running state without stopping the sequence
+            preconditionFailure("Bad state \(state) for send \(request.debugPrefix)")
         }
     }
 
     func stopSequence(for request: any Request) async {
         switch state {
         case .checking(let instance), .running(let instance), .quiescing(let instance, _):
-            // await instance.stopSequence()
+            await instance.stopSequence(for: request)
         case .broken, .shutdown, .initializing:
             // panic - how did we get out of a running state without stopping the sequence
+            preconditionFailure("Bad state \(state) for stopSequence \(request.debugPrefix)")
         }
     }
 
-    func reportProtocolError(_ error: ProtocolError) async {
+    func reportProtocolError(for request: any Request, error: ProtocolError) async {
         switch state {
         case .checking(let instance), .running(let instance), .quiescing(let instance, _):
-            // await instance.forceStop(error)
+            await instance.stopInstance(error: error)
         case .broken, .shutdown, .initializing:
-            // panic - have a started sequence
+            // panic - unexpected request protocol errors in a non-started state
+            preconditionFailure("Bad state \(state) for reportProtocolError \(request.debugPrefix)")
         }
     }
 }

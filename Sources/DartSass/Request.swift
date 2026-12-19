@@ -12,14 +12,16 @@ typealias ProtobufBytes = Array<UInt8>
 
 typealias RequestMessage = ProtobufBytes
 
+typealias CompilationID = UInt32
+
 /// This is the interface to requests from the compiler -- all it can do is
 /// be cancelled or receive (binary) messages.
-protocol Request {
-    var compilationID: UInt32 { get }
+protocol Request: Sendable {
+    var compilationID: CompilationID { get }
     var debugPrefix: String { get }
     var isChecking: Bool { get }
 
-    func send(_ message: RequestMessage)
+    func send(_ message: RequestMessage) // XXX this is a dumb name
     func abandon(_ error: ProtocolError)
 }
 
@@ -60,6 +62,7 @@ fileprivate struct RequestMessageQueue: Request {
     init(compilationID: UInt32, debugPrefix: String, isChecking: Bool) {
         self.compilationID = compilationID
         self.debugPrefix = debugPrefix
+        self.isChecking = isChecking
         (queue, continuation) = RequestMessageStream.makeStream()
     }
 
@@ -96,7 +99,7 @@ fileprivate struct RequestMessageQueue: Request {
 // MARK: Version Request
 
 enum CompilerRequests {
-    static func getVersions(compiler: CompilerControl) async throws -> Versions {
+    static func getVersions(compiler: CompilerClient) async throws -> Versions {
         let requestID = RequestID.next
         let messageQueue = RequestMessageQueue.forVersion(requestID: requestID)
 
@@ -111,7 +114,8 @@ enum CompilerRequests {
             case .versionResponse(let rsp):
                 return Versions(rsp)
             default:
-                await compiler.reportProtocolError(ProtocolError("Unexpected response to Version-Req: \(msg)"))
+                await compiler.reportProtocolError(for: messageQueue, error: ProtocolError("Unexpected response to Version-Req: \(msg)"))
+                return nil
             }
         }
     }
@@ -122,7 +126,7 @@ protocol CompilerClient: Actor {
     func send(for request: Request, message: ProtobufBytes) async
     func stopSequence(for request: Request) async
 
-    func reportProtocolError(_ error: ProtocolError) async
+    func reportProtocolError(for request: Request, error: ProtocolError) async
 }
 
 private func debug(_ msg: @autoclosure () -> String) {
