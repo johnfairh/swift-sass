@@ -1,18 +1,26 @@
 //
-//  Request.swift
+//  Work.swift
 //  swift-sass
 //
 //  Licensed under MIT (https://github.com/johnfairh/swift-sass/blob/main/LICENSE
 //
 import Synchronization
 
-// MARK: Request protocol
+// MARK: Work Sequence protocol
 
-typealias RequestMessage = ProtobufBytes
+///
+/// A full user-useful interaction with the compiler is called ``Work``.
+///
+/// Work starts with an ``OutboundMessage`` to the compiler -- our 'request' -- and ends with
+/// a ``RawInboundMessage`` from the compiler -- its 'response'.  Between there can be any number of
+/// ``RawInboundMessage`` -- its 'request' -> ``OutboundMessage`` -- our 'response' pairs.
+///
+/// If the compiler dies or gets upset then the sequence can be abandoned at any time.
+///
 
-/// This is the interface to requests from the compiler -- all it can do is
-/// be cancelled or receive (binary) messages.
-protocol Request: Sendable {
+/// This is the interface to work from the compiler -- all it can do is
+/// be cancelled or receive (raw) messages.
+protocol Work: Sendable {
     var compilationID: CompilationID { get }
     var debugPrefix: String { get }
     var isChecking: Bool { get }
@@ -21,7 +29,7 @@ protocol Request: Sendable {
     func abandon(_ error: ProtocolError)
 }
 
-extension Request {
+extension Work {
     func debug(_ msg: @autoclosure () -> String) {
         CompilerControl.debug("\(debugPrefix): \(msg())")
     }
@@ -29,6 +37,9 @@ extension Request {
 
 // MARK: Request ID allocation
 
+/// Each request we make has a unique ID.  Different requests that belong to the
+/// same Work have different RequestIDs -- but they share a CompilationID, and
+/// that CompilationID is the RequestID of the Work's first request.
 enum RequestID {
     private static let _next = Atomic<UInt32>(4000) /* eyecatcher */
     static var next: UInt32 {
@@ -40,30 +51,26 @@ enum RequestID {
     }
 }
 
-// MARK: Request Message Queue
+// MARK: Work Message Queue
 
 /// This is the object passed around the compiler to represent the request.
-/// It has identity and implements a message queue for the request task
+/// It has identity and implements a message queue for the work task
 /// to read from.
-fileprivate struct RequestMessageQueue: Request {
+struct WorkQueue: Work {
     let compilationID: CompilationID
     let debugPrefix: String
     let isChecking: Bool
 
-    typealias RequestMessageStream = AsyncThrowingStream<RawInboundMessage, any Error>
+    typealias WorkMessageStream = AsyncThrowingStream<RawInboundMessage, any Error>
 
-    let queue: RequestMessageStream
-    let continuation: RequestMessageStream.Continuation
+    let queue: WorkMessageStream
+    let continuation: WorkMessageStream.Continuation
 
     init(compilationID: CompilationID, debugPrefix: String, isChecking: Bool) {
         self.compilationID = compilationID
         self.debugPrefix = debugPrefix
         self.isChecking = isChecking
-        (queue, continuation) = RequestMessageStream.makeStream()
-    }
-
-    static func forVersion(requestID: UInt32) -> RequestMessageQueue {
-        .init(compilationID: .version, debugPrefix: "VerID=\(requestID)", isChecking: true)
+        (queue, continuation) = WorkMessageStream.makeStream()
     }
 
     func receive(_ message: RawInboundMessage) {
@@ -91,37 +98,12 @@ fileprivate struct RequestMessageQueue: Request {
     }
 }
 
-// MARK: Version Request
+protocol CompilerWorkService: Actor {
+    func startWork(_ work: Work, message: OutboundMessage) async throws
+    func send(for work: Work, message: OutboundMessage) async
+    func stopWork(_ work: Work) async
 
-enum CompilerRequests {
-    static func getVersions(compiler: CompilerClient) async throws -> Versions {
-        let requestID = RequestID.next
-        let messageQueue = RequestMessageQueue.forVersion(requestID: requestID)
-
-        let versionRequest = OutboundMessage.versionRequest {
-            $0.id = requestID
-        }
-        try await compiler.startSequence(for: messageQueue, message: versionRequest)
-        defer { await compiler.stopSequence(for: messageQueue) }
-
-        return try await messageQueue.pump { msg in
-            switch msg.message.message {
-            case .versionResponse(let rsp):
-                return Versions(rsp)
-            default:
-                await compiler.reportProtocolError(for: messageQueue, error: ProtocolError("Unexpected response to Version-Req: \(msg)"))
-                return nil
-            }
-        }
-    }
-}
-
-protocol CompilerClient: Actor {
-    func startSequence(for request: Request, message: OutboundMessage) async throws
-    func send(for request: Request, message: OutboundMessage) async
-    func stopSequence(for request: Request) async
-
-    func reportProtocolError(for request: Request, error: ProtocolError) async
+    func reportProtocolError(for work: Work, error: ProtocolError) async
 }
 
 private func debug(_ msg: @autoclosure () -> String) {

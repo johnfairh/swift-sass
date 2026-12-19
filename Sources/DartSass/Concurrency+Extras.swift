@@ -5,26 +5,6 @@
 //  Licensed under MIT (https://github.com/johnfairh/swift-sass/blob/main/LICENSE
 //
 
-// MARK: Lock
-
-import class Dispatch.DispatchSemaphore
-
-/// Quick non-async lock
-struct Lock {
-    private let dsem: DispatchSemaphore
-
-    init() {
-        dsem = DispatchSemaphore(value: 1)
-    }
-
-    @discardableResult
-    func locked<T>(_ call: () throws -> T) rethrows -> T {
-        dsem.wait()
-        defer { dsem.signal() }
-        return try call()
-    }
-}
-
 // MARK: ContinuationQueue
 
 /// List of waiting tasks with defined/reentrant kicking order

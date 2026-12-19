@@ -5,14 +5,11 @@
 //  Licensed under MIT (https://github.com/johnfairh/swift-sass/blob/main/LICENSE
 //
 
-import Subprocess
-import System
 import Foundation
 import Logging
-import struct NIOCore.NIOAsyncChannel
 import protocol NIOCore.EventLoop
 import protocol NIOCore.EventLoopGroup
-import NIOPosix
+import class NIOPosix.MultiThreadedEventLoopGroup
 
 /// A reliable Sass compiler
 ///
@@ -20,7 +17,7 @@ import NIOPosix
 /// info services.
 ///
 /// Deals with work submission and retry over compiler resets and startups.
-actor CompilerControl: CompilerClient {
+actor CompilerControl: CompilerWorkService {
     private let eventLoop: any EventLoop
 
     enum State {
@@ -99,7 +96,7 @@ actor CompilerControl: CompilerClient {
                 setState(.checking(instance))
 
                 // throw -> Broken loop, no need to quiesce
-                let versions = try await CompilerRequests.getVersions(compiler: self)
+                let versions = try await CompilerWork.getVersions(compiler: self)
                 try versions.check()
                 print(versions)
                 // XXX self.versions = versions
@@ -132,66 +129,66 @@ actor CompilerControl: CompilerClient {
 
     func sendVersionRequest() async throws -> Versions {
 
-        try await CompilerRequests.getVersions(compiler: self)
+        try await CompilerWork.getVersions(compiler: self)
 
         // timer goes as a concurrent task in a group that I suppose resets the compiler if it fires
 
         // no retry for version
     }
 
-    // MARK: Request APIs
+    // MARK: Work APIs
 
-    func startSequence(for request: any Request, message: OutboundMessage) async throws {
+    func startWork(_ work: any Work, message: OutboundMessage) async throws {
         switch state {
         case .broken(let error):
             throw LifecycleError("Can't start request, compiler failed to start: \(error)")
         case .shutdown(let date):
             throw LifecycleError("Can't start request, no recovery: subsystem was shut down at \(date)")
         case .initializing, .quiescing:
-            precondition(!request.isChecking, "Checking-phase request escaped to .initializing / .quiescing: \(request.debugPrefix)")
+            precondition(!work.isChecking, "Checking-phase request escaped to .initializing / .quiescing: \(work.debugPrefix)")
             await waitForStateChange()
-            try await startSequence(for: request, message: message) // recurse
+            try await startWork(work, message: message) // recurse
         case .checking(let instance):
-            if !request.isChecking {
+            if !work.isChecking {
                 await waitForStateChange()
-                try await startSequence(for: request, message: message) // recurse
+                try await startWork(work, message: message) // recurse
             } else {
                 fallthrough
             }
         case .running(let instance):
-            try await instance.startSequence(for: request, message: message)
+            try await instance.startWork(work, message: message)
         }
     }
 
-    func send(for request: any Request, message: OutboundMessage) async {
+    func send(for work: any Work, message: OutboundMessage) async {
         switch state {
         case .checking(let instance), .running(let instance):
             await instance.send(message: message)
         case .quiescing:
-            request.debug("Dropping message in quiescing")
+            work.debug("Dropping message in quiescing")
         case .broken, .shutdown, .initializing:
             // panic - how did we get out of a running state without stopping the sequence
-            preconditionFailure("Bad state \(state) for send \(request.debugPrefix)")
+            preconditionFailure("Bad state \(state) for send \(work.debugPrefix)")
         }
     }
 
-    func stopSequence(for request: any Request) async {
+    func stopWork(_ work: any Work) async {
         switch state {
         case .checking(let instance), .running(let instance), .quiescing(let instance, _):
-            await instance.stopSequence(for: request)
+            await instance.stopWork(work)
         case .broken, .shutdown, .initializing:
             // panic - how did we get out of a running state without stopping the sequence
-            preconditionFailure("Bad state \(state) for stopSequence \(request.debugPrefix)")
+            preconditionFailure("Bad state \(state) for stopSequence \(work.debugPrefix)")
         }
     }
 
-    func reportProtocolError(for request: any Request, error: ProtocolError) async {
+    func reportProtocolError(for work: any Work, error: ProtocolError) async {
         switch state {
         case .checking(let instance), .running(let instance), .quiescing(let instance, _):
             await instance.stopInstance(error: error)
         case .broken, .shutdown, .initializing:
             // panic - unexpected request protocol errors in a non-started state
-            preconditionFailure("Bad state \(state) for reportProtocolError \(request.debugPrefix)")
+            preconditionFailure("Bad state \(state) for reportProtocolError \(work.debugPrefix)")
         }
     }
 }
@@ -205,39 +202,39 @@ extension CompilerControl.State {
         }
         return false
     }
-
-    var isChecking: Bool {
-        if case .checking = self {
-            return true
-        }
-        return false
-    }
-
+//
+//    var isChecking: Bool {
+//        if case .checking = self {
+//            return true
+//        }
+//        return false
+//    }
+//
     var isInitializing: Bool {
         if case .initializing = self {
             return true
         }
         return false
     }
-
-    var isQuiescing: Bool {
-        if case .quiescing = self {
-            return true
-        }
-        return false
-    }
-
-    var isRunning: Bool {
-        if case .running = self {
-            return true
-        }
-        return false
-    }
-
-    var isShutdown: Bool {
-        if case .shutdown = self {
-            return true
-        }
-        return false
-    }
+//
+//    var isQuiescing: Bool {
+//        if case .quiescing = self {
+//            return true
+//        }
+//        return false
+//    }
+//
+//    var isRunning: Bool {
+//        if case .running = self {
+//            return true
+//        }
+//        return false
+//    }
+//
+//    var isShutdown: Bool {
+//        if case .shutdown = self {
+//            return true
+//        }
+//        return false
+//    }
 }

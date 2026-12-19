@@ -322,45 +322,47 @@ actor TestSuspend: TestSuspendHook {
 
 // MARK: Logging
 
+import Synchronization
+
 /// Still 'mostly baffled' by Swift-Log but getting closer
 enum LoggerBackend {
     final class Record: @unchecked Sendable {
-        private let lock: Lock
-        private var active: Bool
-        private var buffer: [String]
+        struct State {
+            var active: Bool
+            var buffer: [String]
+        }
+
+        private let lock = Mutex<State>(State(active: false, buffer: []))
 
         init() {
-            lock = Lock()
-            active = false
-            buffer = []
         }
 
         func reset() {
-            lock.locked {
-                active = false
-                buffer = []
+            lock.withLock { s in
+                s.active = false
+                s.buffer = []
             }
         }
 
         func startRecording() {
-            lock.locked {
-                active = true
+            lock.withLock { s in
+                s.active = true
             }
         }
 
         func offer(_ line: String) {
-            lock.locked {
-                if active {
-                    buffer.append(line)
+            lock.withLock { s in
+                if s.active {
+                    s.buffer.append(line)
                 }
             }
         }
 
         @discardableResult
         func stopRecording() -> [String] {
-            lock.locked {
-                active = false
-                return buffer
+            lock.withLock { s in
+                s.active = false
+                return s.buffer
             }
         }
     }

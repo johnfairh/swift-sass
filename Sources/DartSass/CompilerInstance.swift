@@ -8,18 +8,14 @@
 import Subprocess
 import System
 import Foundation
-import struct NIOCore.NIOAsyncChannel
 import protocol NIOCore.EventLoop
-import protocol NIOCore.EventLoopGroup
-import struct NIOCore.NIOAsyncChannelOutboundWriter
-import NIOPosix
-
+import class NIOPosix.NIOPipeBootstrap
 
 /// An instance of the Sass compiler
 ///
 /// Runs the child process with a NIO channel attached to it.
-/// (will:)
-/// Has the queue of running work
+/// Tracks active request sequences.
+/// Monitors for errors.
 actor CompilerInstance {
     private let eventLoop: EventLoop
 
@@ -42,15 +38,15 @@ actor CompilerInstance {
             self.stopError = error
             debug("CompilerInstance stop: \(error.description)")
             taskGroup?.cancelAll()
-            requestSequences.values.forEach { $0.abandon(error) }
+            activeWork.values.forEach { $0.abandon(error) }
             kickWaitUntilReady()
         }
     }
 
     // Channels
-    private(set) var outbound: NIOAsyncChannelOutboundWriter<OutboundMessage>?
+    private(set) var outbound: ProtocolChannelWriter?
 
-    private func setOutbound(_ outbound: NIOAsyncChannelOutboundWriter<OutboundMessage>) {
+    private func setOutbound(_ outbound: ProtocolChannelWriter) {
         self.outbound = outbound
         kickWaitUntilReady()
     }
@@ -61,13 +57,14 @@ actor CompilerInstance {
     func waitUntilReady() async throws {
         precondition(waitUntilReadyContinuation == nil)
 
-        if let stopError { throw stopError }
-        if outbound != nil { return }
+        while true {
+            if let stopError { throw stopError }
+            if outbound != nil { break }
 
-        await withCheckedContinuation { cont in
-            waitUntilReadyContinuation = cont
+            await withCheckedContinuation { cont in
+                waitUntilReadyContinuation = cont
+            }
         }
-        try await waitUntilReady()
     }
 
     private func kickWaitUntilReady() {
@@ -77,8 +74,8 @@ actor CompilerInstance {
         }
     }
 
-    // Tracked request sequences
-    private var requestSequences: [CompilationID : any Request]
+    // Tracked work
+    private var activeWork: [CompilationID : any Work] = [:]
 
     // Quiesce
     private var quiesceContinuation: CheckedContinuation<Void, Never>?
@@ -86,14 +83,14 @@ actor CompilerInstance {
     func quiesce() async {
         precondition(quiesceContinuation == nil, "Overlapping quiesce requests")
 
-        if requestSequences.isEmpty { return }
-        debug("Waiting for outstanding requests: \(requestSequences.count)")
-        // XXX Compiler.onStuckQuiesce?()
+        while !activeWork.isEmpty {
+            debug("Waiting for outstanding requests: \(activeWork.count)")
+            // XXX Compiler.onStuckQuiesce?()
 
-        await withCheckedContinuation {
-            quiesceContinuation = $0
+            await withCheckedContinuation {
+                quiesceContinuation = $0
+            }
         }
-        await quiesce()
     }
 
     private func kickQuiesce() {
@@ -107,10 +104,10 @@ actor CompilerInstance {
 
     init(eventLoop: EventLoop) {
         self.eventLoop = eventLoop
-        self.requestSequences = .init()
     }
 
     /// Run the compiler.   Report errors via stopInstance if anything goes wrong.
+    /// Does its best to return an error if things break but task cancellation is a bit unknowable.
     func run() async -> ProtocolError? {
         do {
             let stdoutPipe = try FileDescriptor.pipe()
@@ -137,8 +134,7 @@ actor CompilerInstance {
     }
 
     /// Throws only if the process fails to start, otherwise returns its exit status
-    func runChildProcess(inputFD: FileDescriptor, outputFD: FileDescriptor) async throws {
-
+    private func runChildProcess(inputFD: FileDescriptor, outputFD: FileDescriptor) async throws {
         let (url, args) = try DartSassEmbedded.getURLAndArgs()
 
         let ts = try await Subprocess.run(
@@ -154,13 +150,13 @@ actor CompilerInstance {
     }
 
     /// Throws only if the NIO setup gorp goes wrong
-    func manageNIOChannel(inputFD: FileDescriptor, outputFD: FileDescriptor) async throws {
+    private func manageNIOChannel(inputFD: FileDescriptor, outputFD: FileDescriptor) async throws {
         let asyncChannel = try await NIOPipeBootstrap(group: eventLoop)
             .takingOwnershipOfDescriptors(input: inputFD.rawValue, output: outputFD.rawValue) { ch in
                 self.eventLoop.makeCompletedFuture {
                     try ProtocolWriter.addHandlerSync(to: ch)
                     try ProtocolReader.addHandlerSync(to: ch)
-                    return try NIOAsyncChannel<RawInboundMessage, OutboundMessage>(wrappingChannelSynchronously: ch)
+                    return try ProtocolChannel(wrappingChannelSynchronously: ch)
                 }
             }
 
@@ -185,27 +181,29 @@ actor CompilerInstance {
 
     // Message Sequence Control
 
-    func startSequence(for request: any Request, message: OutboundMessage) async throws {
+    func startWork(_ work: any Work, message: OutboundMessage) async throws {
         // Actor concurrency window, compiler just reset or something
         if let stopError {
-            request.debug("CI::startSequence already stopping, rethrowing \(stopError)")
+            work.debug("CI::startSequence already stopping, rethrowing \(stopError)")
             throw stopError
         }
 
         // precondition !quiescing?
-        precondition(requestSequences[message.compilationID] == nil, "Duplicate compilation IDs?")
+        precondition(activeWork[message.compilationID] == nil, "Duplicate compilation IDs?")
 
         // cannot throw from here after committing to track the sequence
-        requestSequences[request.compilationID] = request
+        activeWork[work.compilationID] = work
 
         await send(message: message)
     }
 
-    func stopSequence(for request: any Request) {
-        precondition(requestSequences[request.compilationID] != nil, "Duplicate compilation IDs?")
-        requestSequences[request.compilationID] = nil
+    func stopWork(_ work: any Work) {
+        precondition(activeWork[work.compilationID] != nil, "Duplicate compilation IDs?")
+        activeWork[work.compilationID] = nil
         kickQuiesce()
     }
+
+    // Message send and receive
 
     func send(message: OutboundMessage) async {
         guard !isStopping else {
@@ -227,8 +225,8 @@ actor CompilerInstance {
     private func receive(message: RawInboundMessage) {
         let compilationID = message.compilationID
 
-        if let request = requestSequences[compilationID] {
-            request.receive(message)
+        if let work = activeWork[compilationID] {
+            work.receive(message)
         } else if compilationID == .protocolError {
             preconditionFailure("Got ProtocolError or something .max ID")
         } else {

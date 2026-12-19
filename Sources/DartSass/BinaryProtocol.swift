@@ -187,6 +187,10 @@ final class ProtocolReader: ByteToMessageDecoder {
     }
 }
 
+typealias ProtocolChannel = NIOAsyncChannel<RawInboundMessage, OutboundMessage>
+
+typealias ProtocolChannelWriter = NIOAsyncChannelOutboundWriter<OutboundMessage>
+
 // MARK: Varint helpers
 
 extension ByteBuffer {
